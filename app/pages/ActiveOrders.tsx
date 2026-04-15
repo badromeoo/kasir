@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
-import { Pencil, CheckCircle, Banknote, CreditCard, Printer, User, Hash } from "lucide-react";
+import { Pencil, CheckCircle, Banknote, CreditCard, Printer, User, Hash, Wifi, WifiOff, Loader2 } from "lucide-react";
+import { connectQZTray, getQZPrinters, printReceiptViaQZ } from "@/lib/qzPrinter";
 
 export default function ActiveOrders() {
   const { orders, completeOrder, editOrder } = usePOS();
@@ -18,6 +20,12 @@ export default function ActiveOrders() {
   const [paymentDialogOrderId, setPaymentDialogOrderId] = useState<string | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   const receiptRef = useRef<HTMLDivElement>(null);
+
+  // QZ Tray state
+  const [qzStatus, setQzStatus] = useState<"idle" | "connecting" | "connected" | "error">("idle");
+  const [qzPrinters, setQzPrinters] = useState<string[]>([]);
+  const [qzSelectedPrinter, setQzSelectedPrinter] = useState<string>("");
+  const [qzPrinting, setQzPrinting] = useState(false);
 
   const fmt = (n: number) => `Rp ${n.toLocaleString("id-ID")}`;
 
@@ -31,6 +39,37 @@ export default function ActiveOrders() {
     completeOrder(paymentDialogOrderId, method);
     toast.success(`Order ${paymentDialogOrderId} selesai (${method === "CASH" ? "Cash" : "Credit Card"})!`);
     setPaymentDialogOrderId(null);
+  };
+
+  const handleQZConnect = async () => {
+    setQzStatus("connecting");
+    try {
+      await connectQZTray();
+      const printers = await getQZPrinters();
+      setQzPrinters(printers);
+      const saved = typeof window !== "undefined" ? localStorage.getItem("qz-printer") : null;
+      const initial = saved && printers.includes(saved) ? saved : (printers[0] ?? "");
+      setQzSelectedPrinter(initial);
+      setQzStatus("connected");
+    } catch {
+      setQzStatus("error");
+      toast.error("Tidak bisa terhubung ke QZ Tray. Pastikan QZ Tray sudah berjalan di komputer ini.");
+    }
+  };
+
+  const handleQZPrint = async () => {
+    if (!receiptOrder || !qzSelectedPrinter) return;
+    setQzPrinting(true);
+    try {
+      await printReceiptViaQZ(qzSelectedPrinter, receiptOrder);
+      if (typeof window !== "undefined") localStorage.setItem("qz-printer", qzSelectedPrinter);
+      toast.success("Struk berhasil dikirim ke printer!");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(`Gagal mencetak: ${msg}`);
+    } finally {
+      setQzPrinting(false);
+    }
   };
 
   const handlePrint = () => {
@@ -226,12 +265,63 @@ export default function ActiveOrders() {
             </div>
           )}
           <Separator />
+          {/* QZ Tray Thermal Print Panel */}
+          <div className="rounded-md border px-3 py-2 space-y-2 bg-muted/40">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-muted-foreground">Cetak via QZ Tray (Thermal)</span>
+              {qzStatus === "connected" ? (
+                <span className="flex items-center gap-1 text-xs text-green-600">
+                  <Wifi className="w-3 h-3" /> Terhubung
+                </span>
+              ) : qzStatus === "error" ? (
+                <span className="flex items-center gap-1 text-xs text-destructive">
+                  <WifiOff className="w-3 h-3" /> Gagal
+                </span>
+              ) : qzStatus === "connecting" ? (
+                <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Menghubungkan...
+                </span>
+              ) : (
+                <span className="text-xs text-muted-foreground">Belum terhubung</span>
+              )}
+            </div>
+            {qzStatus !== "connected" ? (
+              <Button size="sm" variant="outline" className="w-full" onClick={handleQZConnect} disabled={qzStatus === "connecting"}>
+                {qzStatus === "connecting" ? (
+                  <>
+                    <Loader2 className="w-3 h-3 mr-1 animate-spin" /> Menghubungkan...
+                  </>
+                ) : (
+                  "Hubungkan QZ Tray"
+                )}
+              </Button>
+            ) : (
+              <div className="flex gap-2">
+                <Select value={qzSelectedPrinter} onValueChange={setQzSelectedPrinter}>
+                  <SelectTrigger className="h-8 text-xs flex-1">
+                    <SelectValue placeholder="Pilih printer..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {qzPrinters.map((p) => (
+                      <SelectItem key={p} value={p} className="text-xs">
+                        {p}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button size="sm" onClick={handleQZPrint} disabled={!qzSelectedPrinter || qzPrinting} className="gap-1">
+                  {qzPrinting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Printer className="w-3 h-3" />}
+                  Cetak
+                </Button>
+              </div>
+            )}
+          </div>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setReceiptOrder(null)}>
               Tutup
             </Button>
-            <Button onClick={handlePrint} className="gap-1">
-              <Printer className="w-4 h-4" /> Cetak Struk
+            <Button onClick={handlePrint} variant="secondary" className="gap-1">
+              <Printer className="w-4 h-4" /> Print Browser
             </Button>
           </div>
         </DialogContent>
